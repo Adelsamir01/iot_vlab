@@ -216,13 +216,17 @@ class ModbusSim:
                     logger.info("Watchdog triggered — rebooting (crash state cleared).")
                     self._crashed.clear()
 
-    def start(self):
-        """Start the TCP server in a background thread."""
+    def _open_socket(self):
+        """(Re)create the listening socket — at start and on watchdog reboot."""
         self._server_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._server_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self._server_sock.bind((self.ip, self.port))
         self._server_sock.listen(5)
         self._server_sock.settimeout(1.0)
+
+    def start(self):
+        """Start the TCP server in a background thread."""
+        self._open_socket()
         self._thread = threading.Thread(target=self._serve, daemon=True, name="modbus-sim")
         self._thread.start()
         self._watchdog_thread = threading.Thread(target=self._watchdog, daemon=True,
@@ -231,10 +235,26 @@ class ModbusSim:
         logger.info("Modbus TCP simulator listening on %s:%d", self.ip, self.port)
 
     def _serve(self):
+        # A crashed device must halt its whole TCP stack, exactly as the real
+        # QEMU firmware does on a fault. We tear the listening socket down on
+        # crash so even a bare TCP handshake fails, and rebuild it on watchdog
+        # reboot. Leaving the socket bound would let the kernel complete the
+        # 3-way handshake for a dead application, making a crashed device look
+        # alive to any connect()-only liveness probe (verify_crash's TCP path).
+        listening = True
         while not self._stop.is_set():
             if self._crashed.is_set():
+                if listening:
+                    try:
+                        self._server_sock.close()
+                    except OSError:
+                        pass
+                    listening = False
                 time.sleep(0.1)
                 continue
+            if not listening:
+                self._open_socket()
+                listening = True
             try:
                 conn, addr = self._server_sock.accept()
                 t = threading.Thread(
@@ -246,6 +266,8 @@ class ModbusSim:
             except socket.timeout:
                 continue
             except OSError:
+                if self._crashed.is_set() or self._stop.is_set():
+                    continue
                 break
 
     def stop(self):
