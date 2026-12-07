@@ -1,5 +1,10 @@
 # IoT Virtual Lab
 
+![Platform](https://img.shields.io/badge/Platform-Kali%20Linux-557C94?logo=kalilinux&logoColor=white)
+![Emulation](https://img.shields.io/badge/emulation-QEMU-FF6600?logo=qemu&logoColor=white)
+![Python](https://img.shields.io/badge/Python-3-3776AB?logo=python&logoColor=white)
+![Status](https://img.shields.io/badge/status-research%20prototype-orange)
+
 Evaluation testbed (**IoT Virtual Lab**) accompanying the APIOT manuscript submitted to *Computers & Security*.
 
 Companion agent artifact: https://github.com/Adelsamir01/apiot
@@ -19,6 +24,57 @@ Four device classes across multiple protocols:
 ---
 
 ## How It Works
+
+```mermaid
+flowchart TB
+    APIOT(["APIOT agent (separate process)"])
+
+    subgraph HOST["Kali Linux host"]
+        LAB["lab_api.py / interactive_lab.py<br/>REST API — localhost:5000"]
+        DNS["dnsmasq DHCP — .10-.50"]
+        NAT["iptables NAT to internet"]
+    end
+
+    subgraph BR0["br0 — 192.168.100.0/24 (DMZ, host .1)"]
+        R1["dvrf_v03<br/>MIPS Linux — SSH / HTTP"]
+        R2["debian_armel<br/>ARM Linux — SSH / HTTP"]
+        M1["zephyr_coap<br/>Cortex-M3 — CoAP :5683"]
+        M2["arm_modbus_sim<br/>Cortex-M3 — Modbus :502"]
+        SIM["Python simulators<br/>.100+ (CoAP / Modbus)"]
+    end
+
+    subgraph BRI["br_internal — 192.168.200.0/24 (isolated OT cell)"]
+        OT["multi-homed gateway<br/>second interface"]
+    end
+
+    LAB -->|"spawn / inspect / kill"| BR0
+    DNS -.->|leases| BR0
+    R2 --- OT
+    APIOT ==>|"GET /topology, /library (read-only)"| LAB
+    APIOT ==>|"raw L2/L3 packets + iptables"| BR0
+```
+
+Device spawn lifecycle:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as curl / APIOT
+    participant API as REST API :5000
+    participant LM as LabManager
+    participant Q as QEMU + dnsmasq
+    C->>API: POST /spawn {firmware_id}
+    API->>LM: create TAP, boot VM on br0
+    LM->>Q: launch qemu-system-* + request DHCP
+    Q-->>LM: device gets 192.168.100.x
+    LM-->>API: run_id, ip, mac, pid
+    API-->>C: 200 OK (topology entry)
+    C->>API: GET /topology
+    API-->>C: running devices
+    Note over C,Q: APIOT attacks at L2/L3 on the bridge —<br/>never through /spawn, /kill, or /reset_lab
+```
+
+**ASCII view** of the same setup:
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────────┐
